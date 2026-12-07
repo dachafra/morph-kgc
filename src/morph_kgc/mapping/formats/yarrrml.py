@@ -12,6 +12,7 @@ from ruamel.yaml import YAML
 from copy import deepcopy
 import json
 import re
+from urllib.parse import quote, urldefrag
 
 from ...constants import *
 
@@ -23,6 +24,8 @@ REFERENCE_FORMULATION_DICT = {
     'xpath': RML_XPATH,
     'cypher': RML_CYPHER,
     'sql2008': RML_SQL2008,
+    'sql2008query': f'{RML_NAMESPACE}SQL2008Query',
+    'sql2008table': f'{RML_NAMESPACE}SQL2008Table',
     'geoparquet': RML_GEOPARQUET,
     'shapefile': RML_SHP
 }
@@ -34,10 +37,7 @@ YARRRML_SINGLE_REFERENCE = re.compile(r'^\$\(([^)]*)\)$')
 # an external reference, optionally escaped as `$(\_name)`
 YARRRML_EXTERNAL_REFERENCE = re.compile(r'\$\((\\?)_([^)]*)\)')
 
-# IRI schemes that a YARRRML value may spell out in full. Values that expand from a prefix are
-# recognized as IRIs by `_PrefixedIRI` instead, so this only needs the schemes commonly written
-# out by hand: anything else stays a literal, as YARRRML requires `~iri` to force an IRI.
-WRITTEN_OUT_IRI_SCHEMES = ('http://', 'https://', 'ftp://', 'ftps://')
+WRITTEN_OUT_IRI_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*://')
 
 # idlab-fn function used to only generate a term when a condition holds
 IDLAB_TRUE_CONDITION = 'https://w3id.org/imec/idlab/function#trueCondition'
@@ -76,7 +76,8 @@ def _template_to_rml(yarrrml_template):
             # an escaped `$(` does not start a reference, it is the constant string `$(`
             rml_template += '$('
         else:
-            rml_template += f'{{{reference.group(1)}}}'
+            reference_value = reference.group(1).replace('\\:', ':')
+            rml_template += f'{{{reference_value}}}'
         constant_ini_pos = reference.end()
 
     # final constant string
@@ -91,13 +92,21 @@ def _has_reference(yarrrml_template):
 
 
 def _add_source(mapping_graph, source, source_bnode):
+    reference_formulation = str(source.get('referenceFormulation', '')).lower()
+    if reference_formulation in ('sql2008query', 'sql2008table') and 'iterator' not in source:
+        raise ValueError(f'The `{reference_formulation}` reference formulation needs an iterator '
+                         'in YARRRML mapping.')
     if 'access' in source:
         mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_SOURCE), rdflib.term.Literal(source['access'])))
     if 'query' in source:
         mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_QUERY), rdflib.term.Literal(source['query'])))
     if 'table' in source:
         mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_TABLE_NAME), rdflib.term.Literal(source['table'])))
-    if 'iterator' in source:
+    if reference_formulation == 'sql2008query' and 'iterator' in source:
+        mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_QUERY), rdflib.term.Literal(source['iterator'])))
+    elif reference_formulation == 'sql2008table' and 'iterator' in source:
+        mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_TABLE_NAME), rdflib.term.Literal(source['iterator'])))
+    elif 'iterator' in source:
         mapping_graph.add((source_bnode, rdflib.term.URIRef(RML_ITERATOR), rdflib.term.Literal(source['iterator'])))
     if 'referenceFormulation' in source:
         reference_formulation = str(source['referenceFormulation'])
@@ -116,12 +125,18 @@ def _is_iri(yarrrml_template):
         # with something that looks like a prefix or a scheme
         return False
     # a value that expanded from a prefix is an IRI, and so is one that spells out its scheme
-    return isinstance(yarrrml_template, _PrefixedIRI) or yarrrml_template.startswith(WRITTEN_OUT_IRI_SCHEMES)
+    return isinstance(yarrrml_template, _PrefixedIRI) or WRITTEN_OUT_IRI_SCHEME.match(yarrrml_template) is not None
 
 
 def _add_template(mapping_graph, term_map_bnode, yarrrml_template, constant_is_iri=False):
+    original_value = yarrrml_template
+    if type(original_value) in (bool, int, float):
+        if constant_is_iri:
+            raise ValueError('A numeric or boolean YARRRML value cannot be used where an IRI is required.')
+        mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_CONSTANT), rdflib.Literal(original_value)))
+        return mapping_graph
+
     if not isinstance(yarrrml_template, str):
-        # YAML gives numbers and booleans their Python type, but a term map value is always a string
         yarrrml_template = str(yarrrml_template)
 
     single_reference = YARRRML_SINGLE_REFERENCE.match(yarrrml_template)
@@ -189,54 +204,52 @@ def _normalize_yarrrml_key_names(mappings):
 
 def _add_default_prefixes(mappings):
     default_prefixes = {
-        'rml': RML_NAMESPACE,
-        'fno': FNO_NAMESPACE,
-        'xsd': XSD_NAMESPACE,
-        'rdfs': RDFS_NAMESPACE,
         'as': 'https://www.w3.org/ns/activitystreams#',
+        'cc': 'http://creativecommons.org/ns#',
         'csvw': 'http://www.w3.org/ns/csvw#',
+        'ctag': 'http://commontag.org/ns#',
+        'dc': 'http://purl.org/dc/terms/',
+        'dc11': 'http://purl.org/dc/elements/1.1/',
         'dcat': 'http://www.w3.org/ns/dcat#',
+        'dcterms': 'http://purl.org/dc/terms/',
         'dqv': 'http://www.w3.org/ns/dqv#',
         'duv': 'https://www.w3.org/ns/duv#',
+        'foaf': 'http://xmlns.com/foaf/0.1/',
+        'gr': 'http://purl.org/goodrelations/v1#',
         'grddl': 'http://www.w3.org/2003/g/data-view#',
+        'ical': 'http://www.w3.org/2002/12/cal/icaltzd#',
         'jsonld': 'http://www.w3.org/ns/json-ld#',
         'ldp': 'http://www.w3.org/ns/ldp#',
         'ma': 'http://www.w3.org/ns/ma-ont#',
         'oa': 'http://www.w3.org/ns/oa#',
         'odrl': 'http://www.w3.org/ns/odrl/2/',
+        'og': 'http://ogp.me/ns#',
         'org': 'http://www.w3.org/ns/org#',
         'owl': 'http://www.w3.org/2002/07/owl#',
         'prov': 'http://www.w3.org/ns/prov#',
         'qb': 'http://purl.org/linked-data/cube#',
         'rdf': 'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
         'rdfa': 'http://www.w3.org/ns/rdfa#',
+        'rdfs': RDFS_NAMESPACE,
+        'rev': 'http://purl.org/stuff/rev#',
         'rif': 'http://www.w3.org/2007/rif#',
         'rr': 'http://www.w3.org/ns/r2rml#',
+        'schema': 'http://schema.org/',
         'sd': 'http://www.w3.org/ns/sparql-service-description#',
+        'sioc': 'http://rdfs.org/sioc/ns#',
         'skos': 'http://www.w3.org/2004/02/skos/core#',
         'skosxl': 'http://www.w3.org/2008/05/skos-xl#',
-        'ssn': 'http://www.w3.org/ns/ssn/',
         'sosa': 'http://www.w3.org/ns/sosa/',
+        'ssn': 'http://www.w3.org/ns/ssn/',
         'time': 'http://www.w3.org/2006/time#',
+        'v': 'http://rdf.data-vocabulary.org/#',
+        'vcard': 'http://www.w3.org/2006/vcard/ns#',
         'void': 'http://rdfs.org/ns/void#',
         'wdr': 'http://www.w3.org/2007/05/powder#',
         'wdrs': 'http://www.w3.org/2007/05/powder-s#',
         'xhv': 'http://www.w3.org/1999/xhtml/vocab#',
         'xml': 'http://www.w3.org/XML/1998/namespace',
-        'cc': 'http://creativecommons.org/ns#',
-        'ctag': 'http://commontag.org/ns#',
-        'dc': 'http://purl.org/dc/terms/',
-        'dcterms': 'http://purl.org/dc/terms/',
-        'dc11': 'http://purl.org/dc/elements/1.1/',
-        'foaf': 'http://xmlns.com/foaf/0.1/',
-        'gr': 'http://purl.org/goodrelations/v1#',
-        'ical': 'http://www.w3.org/2002/12/cal/icaltzd#',
-        'og': 'http://ogp.me/ns#',
-        'rev': 'http://purl.org/stuff/rev#',
-        'sioc': 'http://rdfs.org/sioc/ns#',
-        'v': 'http://rdf.data-vocabulary.org/#',
-        'vcard': 'http://www.w3.org/2006/vcard/ns#',
-        'schema': 'http://schema.org/'
+        'xsd': XSD_NAMESPACE
     }
     # the prefixes declared in the mapping take precedence over the default ones
     mappings['prefixes'] = {**default_prefixes, **mappings['prefixes']} if 'prefixes' in mappings else default_prefixes
@@ -279,6 +292,8 @@ def _expand_prefix(yarrrml_value, prefixes):
         # happens to start with something that looks like a prefix. An inline function is a
         # prefixed name too, its arguments are what may have whitespace inside the parenthesis.
         return yarrrml_value
+    if WRITTEN_OUT_IRI_SCHEME.match(yarrrml_value):
+        return yarrrml_value
 
     for prefix_key, prefix_value in prefixes.items():
         if yarrrml_value.startswith(f'{prefix_key}:'):
@@ -288,6 +303,43 @@ def _expand_prefix(yarrrml_value, prefixes):
             return _PrefixedIRI(f'{prefix_value}{yarrrml_value[len(prefix_key) + 1:]}')
 
     return yarrrml_value
+
+
+def _rule_iri(local_name, rule_base=None):
+    encoded_name = quote(str(local_name), safe='-._~')
+    if rule_base:
+        return rdflib.term.URIRef(f'{urldefrag(str(rule_base))[0]}#{encoded_name}')
+    return rdflib.term.URIRef(f'#{encoded_name}')
+
+
+def _default_reference_formulation(source):
+    if 'referenceFormulation' in source:
+        return source
+
+    access = source.get('access')
+    if not isinstance(access, str):
+        return source
+
+    source_type = str(source.get('type', '')).lower()
+    if source_type and source_type != 'localfile':
+        source['referenceFormulation'] = 'sql2008query'
+        return source
+
+    if access.lower().startswith('jdbc:'):
+        source['referenceFormulation'] = 'sql2008query'
+        return source
+
+    extension = access.rsplit('.', 1)[-1].lower() if '.' in access else ''
+    formulation_by_extension = {
+        'csv': 'csv',
+        'json': 'jsonpath',
+        'xml': 'xpath',
+    }
+    if extension in formulation_by_extension:
+        source['referenceFormulation'] = formulation_by_extension[extension]
+        return source
+
+    raise ValueError(f'Could not determine a reference formulation for source `{access}` in YARRRML mapping.')
 
 
 def _expand_prefixes_in_yarrrml_templates(mappings, prefixes):
@@ -305,8 +357,8 @@ def _expand_prefixes_in_yarrrml_templates(mappings, prefixes):
 
 def _expand_source_shortcut(source_value):
     if type(source_value) is list:
-        if '~' in source_value[0]:
-            access, reference_formulation = source_value[0].split('~')
+        if isinstance(source_value[0], str) and '~' in source_value[0]:
+            access, reference_formulation = source_value[0].rsplit('~', 1)
             source_value_dict = {'access': access, 'referenceFormulation': reference_formulation}
         else:
             source_value_dict = {'access': source_value[0]}
@@ -315,7 +367,20 @@ def _expand_source_shortcut(source_value):
             source_value_dict['iterator'] = source_value[1]
 
         return source_value_dict
+    if isinstance(source_value, str) and '~' in source_value:
+        access, reference_formulation = source_value.rsplit('~', 1)
+        return {'access': access, 'referenceFormulation': reference_formulation}
     return source_value
+
+
+def _expand_term_type_shortcut(value):
+    if not isinstance(value, str):
+        return value
+
+    for suffix in ('iri', 'literal', 'blank', 'blanknode'):
+        if value.endswith(f'~{suffix}'):
+            return {'value': value[:-(len(suffix) + 1)], 'type': suffix}
+    return value
 
 
 def _normalize_property_in_mapping(mappings, property):
@@ -354,8 +419,14 @@ def _yarrrml_condition_parameters(condition):
     # `{parameter: ..., value: ...}` dictionary
     for parameter in condition['parameters'] if 'parameters' in condition else []:
         if type(parameter) is dict:
+            if 'from' in parameter or set(parameter) != {'parameter', 'value'}:
+                raise ValueError('Join condition parameters must contain only `parameter` and `value` '
+                                 'in YARRRML mapping.')
             yield parameter['parameter'], parameter['value']
         else:
+            if type(parameter) is not list or len(parameter) != 2:
+                raise ValueError('Join condition parameters must be `[parameter, value]` pairs '
+                                 'in YARRRML mapping.')
             yield parameter[0], parameter[1]
 
 
@@ -526,32 +597,47 @@ def _normalize_yarrrml_mapping(mappings, prefixes):
     ############################ NORMALIZE SOURCES ##############################
     #############################################################################
 
-    # expand sources outside mapping
-    if 'sources' in mappings:
-        for source_key in mappings['sources']:
-            mappings['sources'][source_key] = _expand_source_shortcut(mappings['sources'][source_key])
+    root_sources = mappings.get('sources', {})
+    for source_key, source_value in root_sources.items():
+        source_value = _expand_source_shortcut(source_value)
+        if isinstance(source_value, str):
+            source_value = {'access': source_value}
+        if type(source_value) is dict:
+            source_value['_yarrrml_source_key'] = source_key
+            _default_reference_formulation(source_value)
+        root_sources[source_key] = source_value
 
-    # expand sources inside mapping
     for mapping_key, mapping_value in mappings['mappings'].items():
         if 'sources' not in mapping_value:
             raise ValueError(f'Found the mapping `{mapping_key}` without a source in YARRRML mapping.')
-        if type(mapping_value['sources']) is list:
-            for i, source in enumerate(mapping_value['sources']):
-                mapping_value['sources'][i] = _expand_source_shortcut(source)
 
-    # replace sources references with actual sources inside the mapping
+        mapping_sources = mapping_value['sources']
+        if type(mapping_sources) is dict:
+            mapping_sources = [mapping_sources]
+        elif isinstance(mapping_sources, str):
+            expanded_source = _expand_source_shortcut(mapping_sources)
+            mapping_sources = [expanded_source] if type(expanded_source) is dict else [mapping_sources]
+        elif type(mapping_sources) is list:
+            mapping_sources = [_expand_source_shortcut(source) for source in mapping_sources]
+        else:
+            raise ValueError(f'Found an invalid source in mapping `{mapping_key}` in YARRRML mapping.')
+
+        for i, source in enumerate(mapping_sources):
+            if isinstance(source, str):
+                if source not in root_sources:
+                    raise ValueError(f'Found a reference to the source `{source}`, which does not exist '
+                                     'in YARRRML mapping.')
+                mapping_sources[i] = root_sources[source]
+            elif type(source) is dict and 'access' in source and source['access'] in root_sources:
+                mapping_sources[i] = root_sources[source['access']]
+            elif type(source) is dict:
+                _default_reference_formulation(source)
+            else:
+                raise ValueError(f'Found an invalid source in mapping `{mapping_key}` in YARRRML mapping.')
+
+        mapping_value['sources'] = mapping_sources
+
     if 'sources' in mappings:
-        for mapping_key, mapping_value in mappings['mappings'].items():
-            if isinstance(mapping_value['sources'], str):
-                mappings['mappings'][mapping_key]['sources'] = mappings['sources'][mapping_value['sources']]
-            elif type(mapping_value['sources']) is list:
-                for i, source in enumerate(mapping_value['sources']):
-                    if isinstance(source, str):
-                        mappings['mappings'][mapping_key]['sources'][i] = mappings['sources'][source]
-                    elif type(source) is dict and 'access' in source and source['access'] in mappings['sources']:
-                        # Handle expanded shortcuts like {'access': 'source_name'}
-                        # Replace with the actual source definition
-                        mappings['mappings'][mapping_key]['sources'][i] = mappings['sources'][source['access']]
         mappings.pop('sources')
 
 
@@ -613,28 +699,32 @@ def _normalize_yarrrml_mapping(mappings, prefixes):
     for property in ['predicates', 'objects', 'graphs']:
         mappings = _normalize_property_in_predicateobjects(mappings, property)
 
-    # create `value` in objects and expand ~iri ~blanknode ~literal
+    # create `value` in term maps and expand the term-type shortcuts
     for mapping_key, mapping_value in mappings['mappings'].items():
-        if 'predicateobjects' in mapping_value:
-            if 'subjects' in mapping_value:
-                if isinstance(mapping_value['subjects'], str):
-                    if mapping_value['subjects'].endswith(('~iri', '~blanknode')):
-                        value, termtype = mapping_value['subjects'].split('~')
-                        mapping_value['subjects'] = {'value': value, 'type': termtype}
-                    else:
-                        mapping_value['subjects'] = {'value': mapping_value['subjects']}
-            if 'objects' in mapping_value['predicateobjects']:
-                if isinstance(mapping_value['predicateobjects']['objects'], str):
-                    if mapping_value['predicateobjects']['objects'].endswith(('~iri', '~literal', '~blanknode')):
-                        value, termtype = mapping_value['predicateobjects']['objects'].split('~')
-                        mapping_value['predicateobjects']['objects'] = {'value': value, 'type': termtype}
-                    else:
-                        mapping_value['predicateobjects']['objects'] = {'value': mapping_value['predicateobjects']['objects']}
+        if 'subjects' in mapping_value and mapping_value['subjects'] is not None:
+            subject = _expand_term_type_shortcut(mapping_value['subjects'])
+            if not isinstance(subject, dict):
+                subject = {'value': subject}
+            mapping_value['subjects'] = subject
+        if 'graphs' in mapping_value:
+            mapping_value['graphs'] = _expand_term_type_shortcut(mapping_value['graphs'])
 
-            # type, datatype, language defined in the predicateobject level (example 68 YARRRML spec)
-            for property in ['type', 'datatype', 'language']:
-                if property in mapping_value['predicateobjects']:
-                    mapping_value['predicateobjects']['objects'][property] = mapping_value['predicateobjects'][property]
+        if 'predicateobjects' not in mapping_value:
+            continue
+
+        predicateobject = mapping_value['predicateobjects']
+        if 'graphs' in predicateobject:
+            predicateobject['graphs'] = _expand_term_type_shortcut(predicateobject['graphs'])
+        if 'objects' in predicateobject:
+            object_ = _expand_term_type_shortcut(predicateobject['objects'])
+            if not isinstance(object_, dict):
+                object_ = {'value': object_}
+            predicateobject['objects'] = object_
+
+        # type, datatype, language defined at predicate-object level
+        for property in ['type', 'datatype', 'language']:
+            if property in predicateobject:
+                predicateobject['objects'][property] = predicateobject[property]
 
     #############################################################################
     ############################ FUNCTIONS ######################################
@@ -667,6 +757,8 @@ def _normalize_yarrrml_mapping(mappings, prefixes):
                         'predicates': inverse_predicate,
                         'objects': deepcopy(mapping_value['subjects'])
                     }
+                    inverse_mapping_value['_yarrrml_inverse_parent_id'] = mapping_key.split('_-_-_')[0]
+                    inverse_mapping_value['_yarrrml_inverse_index'] = i
                     # the id must not contain `_-_-_`, an inverse triples map has its own subject map
                     # and is therefore never the target of a referencing object map
                     mappings['mappings'][f'{mapping_key}_inverse{i}'] = inverse_mapping_value
@@ -707,6 +799,104 @@ def _translate_yarrrml_function_to_rml(mapping_graph, function, term_map):
     return mapping_graph
 
 
+def _is_blank_term_type(term_type):
+    return term_type in ('blank', 'blanknode')
+
+
+def _add_term_map_value(mapping_graph, term_map_bnode, term_map, constant_is_iri=False):
+    if 'function' in term_map:
+        return _translate_yarrrml_function_to_rml(mapping_graph, term_map, term_map_bnode)
+
+    if 'value' not in term_map:
+        if _is_blank_term_type(term_map.get('type')):
+            return mapping_graph
+        raise ValueError('A YARRRML term map needs a `value` or a function.')
+
+    value = term_map['value']
+    if _is_blank_term_type(term_map.get('type')) and not (
+        isinstance(value, str) and _has_reference(value)
+    ):
+        raise ValueError('A blank node in YARRRML must have a reference or a function as its value.')
+
+    return _add_template(mapping_graph, term_map_bnode, value, constant_is_iri=constant_is_iri)
+
+
+def _add_term_type(mapping_graph, term_map_bnode, term_map, position):
+    term_type = term_map.get('type')
+    if term_type is None:
+        return mapping_graph
+
+    if term_type == 'iri':
+        value = RML_IRI
+    elif term_type == 'literal' and position == 'objects':
+        value = RML_LITERAL
+    elif _is_blank_term_type(term_type):
+        value = RML_BLANK_NODE
+    else:
+        raise ValueError(f'Found an invalid termtype `{term_type}` in YARRRML mapping.')
+
+    mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(value)))
+    return mapping_graph
+
+
+def _add_graph_map(mapping_graph, owner, graph_value):
+    if type(graph_value) is list:
+        for value in graph_value:
+            mapping_graph = _add_graph_map(mapping_graph, owner, value)
+        return mapping_graph
+
+    graph_bnode = rdflib.term.BNode()
+    mapping_graph.add((owner, rdflib.term.URIRef(RML_GRAPH_MAP), graph_bnode))
+
+    if graph_value is None:
+        mapping_graph.add((graph_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_BLANK_NODE)))
+    elif graph_value == 'defaultGraph':
+        mapping_graph.add((graph_bnode, rdflib.term.URIRef(RML_CONSTANT), rdflib.term.URIRef(RML_DEFAULT_GRAPH)))
+    elif type(graph_value) is dict:
+        mapping_graph = _add_term_map_value(mapping_graph, graph_bnode, graph_value, constant_is_iri=True)
+        mapping_graph = _add_term_type(mapping_graph, graph_bnode, graph_value, 'graphs')
+    else:
+        mapping_graph = _add_template(mapping_graph, graph_bnode, graph_value, constant_is_iri=True)
+
+    return mapping_graph
+
+
+def _mapping_rule_iris(yarrrml_mapping):
+    mapping_ids = yarrrml_mapping['mappings']
+    rule_iris = {}
+    regular_groups = {}
+    inverse_rules = {}
+
+    for mapping_id, mapping_value in mapping_ids.items():
+        inverse_parent = mapping_value.get('_yarrrml_inverse_parent_id')
+        if inverse_parent is not None:
+            pair = json.dumps([mapping_value.get('sources'), mapping_value.get('subjects')], sort_keys=True,
+                              default=str)
+            inverse_index = mapping_value['_yarrrml_inverse_index']
+            inverse_rules.setdefault(inverse_parent, {})
+            inverse_rules[inverse_parent].setdefault((pair, inverse_index), []).append(mapping_id)
+        else:
+            original_id = mapping_id.split('_-_-_')[0]
+            pair = json.dumps([mapping_value.get('sources'), mapping_value.get('subjects')], sort_keys=True,
+                              default=str)
+            regular_groups.setdefault(original_id, {})
+            regular_groups[original_id].setdefault(pair, []).append(mapping_id)
+
+    for original_id, groups in regular_groups.items():
+        for index, mapping_ids_for_rule in enumerate(groups.values()):
+            local_name = original_id if len(groups) == 1 else f'{original_id}_{index}'
+            for mapping_id in mapping_ids_for_rule:
+                rule_iris[mapping_id] = local_name
+
+    for original_id, groups in inverse_rules.items():
+        for index, mapping_ids_for_rule in enumerate(groups.values()):
+            local_name = f'{original_id}_inverse_{index}'
+            for mapping_id in mapping_ids_for_rule:
+                rule_iris[mapping_id] = local_name
+
+    return rule_iris
+
+
 def _reference_in_condition(condition_value):
     # the operands of a join condition are references, e.g. `$(id)`
     single_reference = YARRRML_SINGLE_REFERENCE.match(str(condition_value))
@@ -721,9 +911,14 @@ def _add_join_conditions(mapping_graph, term_map_bnode, conditions):
                 children.append(condition_value)
             elif condition_parameter == 'str2':
                 parents.append(condition_value)
+            else:
+                raise ValueError(f'Found an invalid join condition parameter `{condition_parameter}` '
+                                 'in YARRRML mapping; expected `str1` or `str2`.')
 
         # a condition can compare several pairs of references, each of them is a join condition of
         # its own, otherwise which child goes with which parent would be lost
+        if not children or len(children) != len(parents):
+            raise ValueError('Each YARRRML join condition must pair one `str1` with one `str2` parameter.')
         for child, parent in zip(children, parents):
             join_condition_bnode = rdflib.term.BNode()
             mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_JOIN_CONDITION), join_condition_bnode))
@@ -760,6 +955,8 @@ def _parent_triples_maps(yarrrml_mapping, tm_id_to_norm_tm_ids, parent_mapping_i
 def _translate_yarrrml_to_rml(yarrrml_mapping):
     tm_id_to_norm_tm_ids = {}
     for mapping_id, mapping_value in yarrrml_mapping['mappings'].items():
+        if mapping_value.get('_yarrrml_inverse_parent_id') is not None:
+            continue
         if '_-_-_' in mapping_id:
             orig_mapping_id = mapping_id.split('_-_-_')[0]
         else:
@@ -771,6 +968,34 @@ def _translate_yarrrml_to_rml(yarrrml_mapping):
             tm_id_to_norm_tm_ids[orig_mapping_id].append(mapping_id)
         else:
             tm_id_to_norm_tm_ids[orig_mapping_id] = [mapping_id]
+
+    rule_names = _mapping_rule_iris(yarrrml_mapping)
+    rule_base = yarrrml_mapping.get('ruleBase')
+    source_names = {
+        mapping_value['sources']['_yarrrml_source_key']
+        for mapping_value in yarrrml_mapping['mappings'].values()
+        if type(mapping_value['sources']) is dict and '_yarrrml_source_key' in mapping_value['sources']
+    }
+    rule_name_owners = {}
+    for mapping_id, mapping_value in yarrrml_mapping['mappings'].items():
+        pair = json.dumps([mapping_value.get('sources'), mapping_value.get('subjects')], sort_keys=True,
+                          default=str)
+        if mapping_value.get('_yarrrml_inverse_parent_id') is not None:
+            owner = (
+                'inverse',
+                mapping_value['_yarrrml_inverse_parent_id'],
+                pair,
+                mapping_value['_yarrrml_inverse_index'],
+            )
+        else:
+            owner = ('mapping', mapping_id.split('_-_-_')[0], pair)
+        local_name = rule_names[mapping_id]
+        if local_name in rule_name_owners and rule_name_owners[local_name] != owner:
+            raise ValueError('Two YARRRML rules have the same local name.')
+        rule_name_owners[local_name] = owner
+
+    if source_names.intersection(rule_name_owners):
+        raise ValueError('Two YARRRML rules have the same local name.')
 
     mapping_graph = rdflib.Graph()
 
@@ -787,50 +1012,44 @@ def _translate_yarrrml_to_rml(yarrrml_mapping):
     ####################### MAPPINGS #######################
     ########################################################
 
+    translated_rule_iris = set()
     for mapping_id, mapping_value in yarrrml_mapping['mappings'].items():
-        triples_map_iri = rdflib.term.URIRef(mapping_id)
+        triples_map_iri = _rule_iri(rule_names[mapping_id], rule_base)
 
-        ####################### SOURCES #####################
-        source_bnode = rdflib.BNode()
-        mapping_graph.add((triples_map_iri, rdflib.term.URIRef(RML_LOGICAL_SOURCE), source_bnode))
-        mapping_graph = _add_source(mapping_graph, mapping_value['sources'], source_bnode)
+        if triples_map_iri not in translated_rule_iris:
+            ####################### SOURCES #####################
+            source = mapping_value['sources']
+            source_key = source.get('_yarrrml_source_key') if type(source) is dict else None
+            source_node = _rule_iri(source_key, rule_base) if source_key is not None else rdflib.BNode()
+            mapping_graph.add((triples_map_iri, rdflib.term.URIRef(RML_LOGICAL_SOURCE), source_node))
+            if source_key is not None:
+                mapping_graph.add((source_node, rdflib.RDF.type,
+                                   rdflib.term.URIRef(RML_LOGICAL_SOURCE_CLASS)))
+            mapping_graph = _add_source(mapping_graph, source, source_node)
 
-        ####################### SUBJECTS ####################
-        if 'subjects' in mapping_value:
+            ####################### SUBJECTS ####################
             subject_bnode = rdflib.BNode()
             mapping_graph.add((triples_map_iri, rdflib.term.URIRef(RML_SUBJECT_MAP), subject_bnode))
-            if isinstance(mapping_value['subjects'], str):
-                mapping_graph = _add_template(mapping_graph, subject_bnode, mapping_value['subjects'], constant_is_iri=True)
-            elif type(mapping_value['subjects']) is dict:
-                if 'function' in mapping_value['subjects']:
-                    mapping_graph = _translate_yarrrml_function_to_rml(mapping_graph, mapping_value['subjects'], subject_bnode)
-                else:
-                    mapping_graph = _add_template(mapping_graph, subject_bnode, mapping_value['subjects']['value'], constant_is_iri=True)
+            subject = mapping_value.get('subjects')
+            if subject is None:
+                mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_TERM_TYPE),
+                                   rdflib.term.URIRef(RML_BLANK_NODE)))
+            else:
+                mapping_graph = _add_term_map_value(mapping_graph, subject_bnode, subject, constant_is_iri=True)
+                mapping_graph = _add_term_type(mapping_graph, subject_bnode, subject, 'subjects')
+                if 'condition' in subject:
+                    mapping_graph = _add_join_conditions(mapping_graph, subject_bnode, subject['condition'])
 
-                if 'condition' in mapping_value['subjects']:
-                    mapping_graph = _add_join_conditions(mapping_graph, subject_bnode, mapping_value['subjects']['condition'])
-                if 'type' in mapping_value['subjects']:
-                    if mapping_value['subjects']['type'] == 'iri':
-                        mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_IRI)))
-                    elif mapping_value['subjects']['type'] == 'blanknode':
-                        mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_BLANK_NODE)))
-                    else:
-                        raise ValueError(f"Found an invalid termtype `{mapping_value['subjects']['type']}` in YARRRML mapping.")
-        else:
-            # it is a blank node
-            subject_bnode = rdflib.BNode()
-            mapping_graph.add((triples_map_iri, rdflib.term.URIRef(RML_SUBJECT_MAP), subject_bnode))
-            mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_CONSTANT), rdflib.BNode()))
-            mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_BLANK_NODE)))
+            base_iri = mapping_value.get('base', yarrrml_mapping.get('base'))
+            if base_iri is not None:
+                mapping_graph.add((triples_map_iri, rdflib.term.URIRef(RML_BASE_IRI),
+                                   rdflib.term.URIRef(str(base_iri))))
 
-        ####################### GRAPHS ####################
-        if 'graphs' in mapping_value:
-            # graphs are moved to the predicate-object maps when there are any, so this is only
-            # reached when the mapping has none. rml:graphMap belongs to the subject map, a
-            # triples map cannot have one.
-            graph_bnode = rdflib.BNode()
-            mapping_graph.add((subject_bnode, rdflib.term.URIRef(RML_GRAPH_MAP), graph_bnode))
-            mapping_graph = _add_template(mapping_graph, graph_bnode, mapping_value['graphs'], constant_is_iri=True)
+            ####################### GRAPHS ####################
+            if 'graphs' in mapping_value:
+                # Graphs are moved to predicate-object maps when the mapping has them.
+                mapping_graph = _add_graph_map(mapping_graph, subject_bnode, mapping_value['graphs'])
+            translated_rule_iris.add(triples_map_iri)
 
         ####################### PREDICATE OBJECTS ############
         if 'predicateobjects' in mapping_value:
@@ -840,6 +1059,12 @@ def _translate_yarrrml_to_rml(yarrrml_mapping):
             for position, property in zip(['predicates', 'objects', 'graphs'], [RML_PREDICATE_MAP, RML_OBJECT_MAP, RML_GRAPH_MAP]):
                 if position in mapping_value['predicateobjects']:
                     term_map = mapping_value['predicateobjects'][position]
+                    if position == 'graphs':
+                        graph_values = term_map if type(term_map) is list else [term_map]
+                        for graph_value in graph_values:
+                            mapping_graph = _add_graph_map(mapping_graph, predicateobject_bnode, graph_value)
+                        continue
+
                     # only objects can be literals, predicates and graphs are always IRIs
                     constant_is_iri = position != 'objects'
                     # a term map is usually translated to one RML term map, but a referencing
@@ -864,13 +1089,14 @@ def _translate_yarrrml_to_rml(yarrrml_mapping):
                                 term_map_bnode = rdflib.BNode()
                                 mapping_graph.add((predicateobject_bnode, rdflib.term.URIRef(property), term_map_bnode))
                                 mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_PARENT_TRIPLES_MAP),
-                                                   rdflib.term.URIRef(parent_triples_map)))
+                                                   _rule_iri(rule_names[parent_triples_map], rule_base)))
                                 term_map_bnodes.append(term_map_bnode)
                         else:
                             # object dict
                             term_map_bnode = rdflib.BNode()
                             mapping_graph.add((predicateobject_bnode, rdflib.term.URIRef(property), term_map_bnode))
-                            mapping_graph = _add_template(mapping_graph, term_map_bnode, term_map['value'], constant_is_iri=constant_is_iri)
+                            mapping_graph = _add_term_map_value(
+                                mapping_graph, term_map_bnode, term_map, constant_is_iri=constant_is_iri)
                             term_map_bnodes.append(term_map_bnode)
 
                         for term_map_bnode in term_map_bnodes:
@@ -880,16 +1106,8 @@ def _translate_yarrrml_to_rml(yarrrml_mapping):
                                 mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_LANGUAGE_SHORTCUT), rdflib.term.Literal(term_map['language'])))
                             elif 'datatype' in term_map:
                                 mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_DATATYPE_SHORTCUT), rdflib.term.URIRef(term_map['datatype'])))
-                            elif 'type' in term_map:
-                                if term_map['type'] == 'iri':
-                                    mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_IRI)))
-                                elif term_map['type'] == 'literal':
-                                    mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_LITERAL)))
-                                elif term_map['type'] == 'blanknode':
-                                    mapping_graph.add((term_map_bnode, rdflib.term.URIRef(RML_TERM_TYPE), rdflib.term.URIRef(RML_BLANK_NODE)))
-                                else:
-                                    raise ValueError(f"Found an invalid termtype `{term_map['type']}` in YARRRML mapping.")
-
+                            else:
+                                mapping_graph = _add_term_type(mapping_graph, term_map_bnode, term_map, position)
     return mapping_graph
 
 

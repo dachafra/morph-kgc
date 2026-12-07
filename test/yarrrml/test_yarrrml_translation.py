@@ -13,9 +13,10 @@ import rdflib.compare
 
 from morph_kgc.mapping.formats.yarrrml import load_yarrrml
 from morph_kgc.constants import (
-    RML_CHILD, RML_CONSTANT, RML_DATATYPE_SHORTCUT, RML_GRAPH_MAP, RML_JOIN_CONDITION, RML_LANGUAGE_SHORTCUT,
-    RML_LOGICAL_SOURCE, RML_PARENT, RML_PARENT_TRIPLES_MAP, RML_PREDICATE_MAP,
-    RML_REFERENCE, RML_REFERENCE_FORMULATION, RML_SUBJECT_MAP, RML_TEMPLATE, RML_CSV
+    RML_BASE_IRI, RML_BLANK_NODE, RML_CHILD, RML_CONSTANT, RML_DATATYPE_SHORTCUT, RML_DEFAULT_GRAPH,
+    RML_GRAPH_MAP, RML_JOIN_CONDITION, RML_LANGUAGE_SHORTCUT, RML_LOGICAL_SOURCE, RML_PARENT,
+    RML_PARENT_TRIPLES_MAP, RML_PREDICATE_MAP, RML_QUERY, RML_ITERATOR, RML_REFERENCE, RML_REFERENCE_FORMULATION,
+    RML_SUBJECT_MAP, RML_TABLE_NAME, RML_TEMPLATE, RML_TERM_TYPE, RML_CSV, RML_JSONPATH
 )
 
 
@@ -54,7 +55,7 @@ def test_lists_of_subjects_and_objects_are_fully_expanded(tmp_path):
                 o: [$(first), $(last)]
     ''')
 
-    assert len(triples_maps(mapping_graph)) == 4
+    assert len(triples_maps(mapping_graph)) == 2
     assert objects(mapping_graph, RML_TEMPLATE) == {rdflib.term.Literal('http://ex.com/a_{id}'),
                                                    rdflib.term.Literal('http://ex.com/b_{id}')}
     assert objects(mapping_graph, RML_REFERENCE) == {rdflib.term.Literal('first'), rdflib.term.Literal('last')}
@@ -72,7 +73,7 @@ def test_lists_of_sources_and_predicates_are_fully_expanded(tmp_path):
                 o: $(v)
     ''')
 
-    assert len(triples_maps(mapping_graph)) == 4
+    assert len(triples_maps(mapping_graph)) == 2
     assert objects(mapping_graph, RML_PREDICATE_MAP) != set()
 
 
@@ -91,7 +92,7 @@ def test_subject_graphs_and_predicateobject_graphs_are_combined(tmp_path):
     ''')
 
     # every subject must end up in both graphs
-    assert len(triples_maps(mapping_graph)) == 4
+    assert len(triples_maps(mapping_graph)) == 2
     graphs = {mapping_object for graph_map in objects(mapping_graph, RML_GRAPH_MAP)
               for mapping_object in mapping_graph.objects(graph_map, rdflib.term.URIRef(RML_CONSTANT))}
     assert graphs == {rdflib.term.URIRef('http://ex.com/gSubj'), rdflib.term.URIRef('http://ex.com/gPO')}
@@ -104,7 +105,9 @@ def test_subject_graphs_and_predicateobject_graphs_are_combined(tmp_path):
 @pytest.mark.parametrize('yarrrml_object, rml_predicate, rml_object', [
     ('"$(name) is a person"', RML_TEMPLATE, '{name} is a person'),
     ('"$(name)"', RML_REFERENCE, 'name'),
+    ('"$(dc:title)"', RML_REFERENCE, 'dc:title'),
     ('"prefix $(name)"', RML_TEMPLATE, 'prefix {name}'),
+    ('"prefix $(dc:title)"', RML_TEMPLATE, 'prefix {dc:title}'),
     # curly braces are literal characters in YARRRML, they delimit references in RML
     ('"literal with {braces} and $(ref)"', RML_TEMPLATE, 'literal with \\{braces\\} and {ref}'),
 ])
@@ -133,6 +136,80 @@ def test_constants_of_a_non_http_prefix_are_iris(tmp_path):
     ''')
 
     assert rdflib.term.URIRef('urn:example:name') in objects(mapping_graph, RML_CONSTANT)
+
+
+def test_any_scheme_followed_by_double_slash_is_an_absolute_iri(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        prefixes: {ex: "http://ex.com/", ftp: "http://wrong.example/"}
+        mappings:
+          m1:
+            sources: [['d.csv~csv']]
+            s: ex:$(id)
+            po: [[ex:p, ftp://example.org/a]]
+    ''')
+
+    assert rdflib.term.URIRef('ftp://example.org/a') in objects(mapping_graph, RML_CONSTANT)
+
+
+def test_yaml_numbers_and_booleans_keep_their_literal_datatypes(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        prefixes: {ex: "http://ex.com/"}
+        mappings:
+          m1:
+            sources: [['d.csv~csv']]
+            s: ex:$(id)
+            po:
+              - [ex:age, 42]
+              - [ex:height, 1.80]
+              - [ex:code, "1.50"]
+              - [ex:active, true]
+    ''')
+
+    constants = objects(mapping_graph, RML_CONSTANT)
+    assert {
+        rdflib.term.Literal(42),
+        rdflib.term.Literal(1.8),
+        rdflib.term.Literal('1.50'),
+        rdflib.term.Literal(True),
+    }.issubset(constants)
+
+
+def test_graphs_support_default_graph_and_blank_nodes(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        prefixes: {ex: "http://ex.com/"}
+        mappings:
+          m1:
+            sources: [['d.csv~csv']]
+            s: ex:$(id)
+            po:
+              - p: ex:p
+                o: $(v)
+                graphs: [defaultGraph, ex:named, null, $(gid)~blank]
+    ''')
+
+    constants = objects(mapping_graph, RML_CONSTANT)
+    assert rdflib.term.URIRef(RML_DEFAULT_GRAPH) in constants
+    assert rdflib.term.URIRef('http://ex.com/named') in constants
+    assert len(objects(mapping_graph, RML_TERM_TYPE) & {rdflib.term.URIRef(RML_BLANK_NODE)}) == 1
+    assert rdflib.term.Literal('gid') in objects(mapping_graph, RML_REFERENCE)
+
+
+@pytest.mark.parametrize('term_map', [
+    'abc~blank',
+    '{value: abc, type: blank}',
+])
+def test_blank_nodes_reject_constant_values(tmp_path, term_map):
+    with pytest.raises(ValueError, match='blank node'):
+        translate(tmp_path, f'''
+            prefixes: {{ex: "http://ex.com/"}}
+            mappings:
+              m1:
+                sources: [['d.csv~csv']]
+                s: ex:$(id)
+                po:
+                  - p: ex:p
+                    o: {term_map}
+        ''')
 
 
 def test_a_literal_that_looks_like_a_prefixed_name_is_not_expanded(tmp_path):
@@ -249,8 +326,8 @@ def test_a_join_reaches_every_source_of_the_parent_mapping(tmp_path):
     mapping_graph = translate(tmp_path, PARENT_WITH_TWO_SOURCES)
 
     assert objects(mapping_graph, RML_PARENT_TRIPLES_MAP) == {
-        rdflib.term.URIRef('person_-_-_sources0_-_-_predicateobjects0'),
-        rdflib.term.URIRef('person_-_-_sources1_-_-_predicateobjects0')
+        rdflib.term.URIRef('#person_0'),
+        rdflib.term.URIRef('#person_1')
     }
 
 
@@ -507,10 +584,139 @@ def test_inverse_predicates_are_deterministic(tmp_path):
     translations = [translate(tmp_path, yarrrml_mapping) for _ in range(5)]
     assert all(rdflib.compare.isomorphic(translations[0], translation) for translation in translations[1:])
     assert triples_maps(translations[0]) == {
-        'm1_-_-_sources0_-_-_predicateobjects0',
-        'm1_-_-_sources0_-_-_predicateobjects0_inverse0',
-        'm1_-_-_sources0_-_-_predicateobjects0_inverse1'
+        '#m1',
+        '#m1_inverse_0',
+        '#m1_inverse_1'
     }
+
+
+def test_source_reference_formulation_is_inferred_and_named_sources_keep_their_iri(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        sources:
+          people: [data/person.json, $]
+        mappings:
+          person:
+            sources: people
+            s: http://ex.com/$(id)
+    ''')
+
+    triples_map = rdflib.term.URIRef('#person')
+    source = rdflib.term.URIRef('#people')
+    assert (triples_map, rdflib.term.URIRef(RML_LOGICAL_SOURCE), source) in mapping_graph
+    assert mapping_graph.value(source, rdflib.term.URIRef(RML_REFERENCE_FORMULATION)) == rdflib.term.URIRef(RML_JSONPATH)
+    assert mapping_graph.value(source, rdflib.term.URIRef(RML_ITERATOR)) == rdflib.term.Literal('$')
+
+
+def test_inline_sources_infer_the_reference_formulation(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        mappings:
+          person:
+            sources: [[data/person.csv, $]]
+            s: http://ex.com/$(id)
+    ''')
+
+    assert objects(mapping_graph, RML_REFERENCE_FORMULATION) == {rdflib.term.URIRef(RML_CSV)}
+
+
+def test_database_sources_default_to_sql2008query(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        mappings:
+          department:
+            sources:
+              access: jdbc:mysql://localhost/example
+              type: mysql
+              iterator: SELECT * FROM DEPT
+            s: http://ex.com/$(id)
+    ''')
+
+    assert objects(mapping_graph, RML_REFERENCE_FORMULATION) == {
+        rdflib.term.URIRef('http://w3id.org/rml/SQL2008Query')
+    }
+    assert objects(mapping_graph, RML_QUERY) == {rdflib.term.Literal('SELECT * FROM DEPT')}
+
+
+@pytest.mark.parametrize('formulation, source_property, rml_formulation', [
+    ('sql2008query', RML_QUERY, 'http://w3id.org/rml/SQL2008Query'),
+    ('sql2008table', RML_TABLE_NAME, 'http://w3id.org/rml/SQL2008Table'),
+])
+def test_sql_reference_formulations_use_the_new_iterator_values(tmp_path, formulation, source_property, rml_formulation):
+    mapping_graph = translate(tmp_path, f'''
+        mappings:
+          department:
+            sources:
+              access: jdbc:mysql://localhost/example
+              type: mysql
+              referenceFormulation: {formulation}
+              iterator: {'SELECT * FROM DEPT' if formulation == 'sql2008query' else 'DEPT'}
+            s: http://ex.com/$(id)
+    ''')
+
+    assert objects(mapping_graph, source_property) == {
+        rdflib.term.Literal('SELECT * FROM DEPT' if formulation == 'sql2008query' else 'DEPT')
+    }
+    assert objects(mapping_graph, RML_REFERENCE_FORMULATION) == {rdflib.term.URIRef(rml_formulation)}
+
+
+def test_rule_iris_use_rule_base_and_mapping_base_is_preserved(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        ruleBase: http://example.org/rules/
+        base: http://example.org/data/
+        mappings:
+          person:
+            sources: [['data/person.csv~csv']]
+            s: http://example.org/$(id)
+    ''')
+
+    triples_map = rdflib.term.URIRef('http://example.org/rules/#person')
+    assert triples_map in {rdflib.term.URIRef(rule) for rule in triples_maps(mapping_graph)}
+    assert mapping_graph.value(triples_map, rdflib.term.URIRef(RML_BASE_IRI)) == rdflib.term.URIRef(
+        'http://example.org/data/')
+
+
+def test_rule_iris_percent_encode_local_names(tmp_path):
+    mapping_graph = translate(tmp_path, '''
+        mappings:
+          "person name":
+            sources: [['d.csv~csv']]
+            s: http://ex.com/$(id)
+    ''')
+
+    assert triples_maps(mapping_graph) == {'#person%20name'}
+
+
+def test_rule_name_collisions_are_reported(tmp_path):
+    with pytest.raises(ValueError, match='same local name'):
+        translate(tmp_path, '''
+            mappings:
+              person:
+                sources: [['one.csv~csv'], ['two.csv~csv']]
+                s: http://ex.com/$(id)
+              person_0:
+                sources: [['three.csv~csv']]
+                s: http://ex.com/$(id)
+        ''')
+
+
+def test_unsupported_join_parameters_are_reported(tmp_path):
+    with pytest.raises(ValueError, match='Join condition parameters'):
+        translate(tmp_path, '''
+            mappings:
+              person:
+                sources: [['people.csv~csv']]
+                s: http://ex.com/$(id)
+              order:
+                sources: [['orders.csv~csv']]
+                s: http://ex.com/order/$(id)
+                po:
+                  - p: http://ex.com/person
+                    o:
+                      mapping: person
+                      condition:
+                        function: equal
+                        parameters:
+                          - [str1, $(person_id), subject]
+                          - [str2, $(id)]
+        ''')
 
 
 ####################################################################################
