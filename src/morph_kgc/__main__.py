@@ -1,54 +1,86 @@
 __author__ = "Julián Arenas-Guerrero"
-__credits__ = ["Julián Arenas-Guerrero"]
-
 __license__ = "Apache-2.0"
-__maintainer__ = "Julián Arenas-Guerrero"
-__email__ = "arenas.guerrero.julian@outlook.com"
 
+"""
+morph-kgc CLI entry point
+==========================
+Invoked as::
 
-import time
+    python -m morph_kgc <config.ini>
+
+Flow
+----
+1. ``config.load_from_cli()`` parses sys.argv (argparse lives in
+   ``config/loaders.py``) and returns a validated ``MorphConfig``.
+2. The materialization pipeline runs via
+   ``materializer.pipeline.materialize_pipeline``, which parses the mappings,
+   wipes the output files and appends the triples it generates to them.
+3. Timing + triple count are logged.
+
+JELLY note
+----------
+pyjelly cannot stream triples to an append-only file in parallel chunks; it
+needs a complete ``rdflib.Graph`` serialized in one shot. The JELLY path
+therefore materializes to a graph and serializes it via
+``graph.serialize(format="jelly")``.
+"""
+
 import logging
+import time
 
-import multiprocessing as mp
+from .config                import load_from_cli
+from .config.model          import MorphConfig
+from .constants.misc        import LOGGING_NAMESPACE
+from .constants.output      import JELLY
+from .materializer.pipeline import materialize_pipeline
+from .utils                 import create_dirs_in_path, get_delta_time
 
-from itertools import repeat
+LOGGER = logging.getLogger(LOGGING_NAMESPACE)
 
-from .args_parser import load_config_from_command_line
-from .materializer import _materialize_mapping_group_to_file
-from .data_source.relational_database import setup_oracle
-from .utils import get_delta_time
-from .mapping.mapping_parser import retrieve_mappings
-from .constants import RML_TRIPLES_MAP_CLASS
-from .utils import prepare_output_files
+
+# ── JELLY-specific helpers ────────────────────────────────────────────────────
+
+def _assert_pyjelly_available() -> None:
+    """Raise a helpful RuntimeError when pyjelly[rdflib] is not installed."""
+    try:
+        import pyjelly  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "JELLY output requested but pyjelly[rdflib] is not installed. "
+            "Install it with:  pip install 'morph-kgc[jelly]'"
+        ) from exc
+
+
+def _run_jelly(config: MorphConfig) -> None:
+    """Materialize into an rdflib Graph and serialize it as Jelly in one shot."""
+    _assert_pyjelly_available()
+
+    graph = materialize_pipeline(config, output="graph")
+
+    output_path = config.get_output_file_path()
+    create_dirs_in_path(output_path)
+    graph.serialize(destination=output_path, format="jelly")
+
+    LOGGER.info(f"Jelly file generated: {output_path}.")
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    # load_from_cli() owns argparse: parses sys.argv, reads the INI file,
+    # validates all fields, configures logging.
+    config: MorphConfig = load_from_cli()
+
+    start = time.time()
+
+    if config.output_format == JELLY:
+        _run_jelly(config)
+    else:
+        num_triples = materialize_pipeline(config, output="file")
+        LOGGER.info(f"Number of triples generated in total: {num_triples}.")
+
+    LOGGER.info(f"Materialization finished in {get_delta_time(start)} seconds.")
 
 
 if __name__ == "__main__":
-
-    config = load_config_from_command_line()
-
-    setup_oracle(config)
-
-    rml_df, fnml_df = retrieve_mappings(config)
-
-    # keep only asserted mapping rules
-    asserted_mapping_df = rml_df.loc[rml_df['triples_map_type'] == RML_TRIPLES_MAP_CLASS]
-    mapping_groups = [group for _, group in asserted_mapping_df.groupby(by='mapping_partition')]
-
-    prepare_output_files(config, rml_df)
-
-    start_time = time.time()
-    num_triples = 0
-    if config.is_multiprocessing_enabled():
-        logging.debug(f'Parallelizing with {config.get_number_of_processes()} cores.')
-
-        pool = mp.Pool(config.get_number_of_processes())
-        num_triples = sum(
-            pool.starmap(_materialize_mapping_group_to_file, zip(mapping_groups, repeat(rml_df), repeat(fnml_df), repeat(config))))
-        pool.close()
-        pool.join()
-    else:
-        for mapping_group in mapping_groups:
-            num_triples += _materialize_mapping_group_to_file(mapping_group, rml_df, fnml_df, config)
-
-    logging.info(f'Number of triples generated in total: {num_triples}.')
-    logging.info(f'Materialization finished in {get_delta_time(start_time)} seconds.')
+    main()

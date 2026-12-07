@@ -1,5 +1,5 @@
 <p align="center">
-<img src="https://github.com/morph-kgc/morph-kgc/blob/main/docs/assets/logo.png" height="100" alt="morph">
+<img src="https://raw.githubusercontent.com/morph-kgc/morph-kgc/main/logo/logo.png" height="100" alt="morph">
 </p>
 
 [![License](https://img.shields.io/pypi/l/morph-kgc.svg)](https://github.com/morph-kgc/morph-kgc/blob/main/LICENSE)
@@ -8,31 +8,33 @@
 [![Python Version](https://img.shields.io/pypi/pyversions/morph-kgc.svg)](https://pypi.python.org/pypi/morph-kgc)
 [![PyPI status](https://img.shields.io:/pypi/status/morph-kgc?)](https://pypi.python.org/pypi/morph-kgc)
 [![build](https://github.com/morph-kgc/morph-kgc/actions/workflows/ci.yml/badge.svg)](https://github.com/morph-kgc/morph-kgc/actions/workflows/ci.yml)
-[![Documentation Status](https://readthedocs.org/projects/morph-kgc/badge/?version=latest)](https://morph-kgc.readthedocs.io/en/latest/?badge=latest)
+[![Documentation Status](https://readthedocs.org/projects/morph-kgc/badge/?version=stable)](https://morph-kgc.readthedocs.io)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1ByFx_NOEfTZeaJ1Wtw3UwTH3H3-Sye2O?usp=sharing)
 
 **Morph-KGC** is an engine that constructs **[RDF](https://www.w3.org/TR/rdf11-concepts/)** knowledge graphs from heterogeneous data sources with the **[R2RML](https://www.w3.org/TR/r2rml/)** and **[RML](https://w3id.org/rml/core/spec)** mapping languages. Morph-KGC is built on top of [pandas](https://pandas.pydata.org/) and it leverages *mapping partitions* to significantly reduce execution times and memory consumption for large data sources.
 
 ## Features :sparkles:
 
-- Supports the **[R2RML](https://www.w3.org/TR/r2rml/)** and **[RML](https://w3id.org/rml/core/spec)** mapping languages.
-- Transformation functions with **[RML-FNML](https://w3id.org/rml/fnml/spec)**.
-- [RDF-star](https://w3c.github.io/rdf-star/cg-spec/2021-12-17.html) generation with **[RML-star](https://w3id.org/rml/star/spec)**.
-- Human-friendly mappings with **[YARRRML](https://rml.io/yarrrml/spec/)**.
-- **[RML views](https://oa.upm.es/73463/1/_2023___ESWC__RML_Tabular_Views.pdf)** over tabular data sources and **[JSON](https://www.json.org)** files.
-- Input data formats:
-    - **Relational databases**: **[MySQL](https://www.mysql.com/)**, **[PostgreSQL](https://www.postgresql.org/)**, **[Oracle](https://www.oracle.com/database/)**, **[Microsoft SQL Server](https://www.microsoft.com/sql-server)**, **[MariaDB](https://mariadb.org/)**, **[SQLite](https://www.sqlite.org)**.
-    - **Tabular files**: **[CSV](https://en.wikipedia.org/wiki/Comma-separated_values)**, **[TSV](https://en.wikipedia.org/wiki/Tab-separated_values)**, **[Excel](https://www.microsoft.com/en-us/microsoft-365/excel)**, **[Parquet](https://parquet.apache.org/documentation/latest/)**, **[Feather](https://arrow.apache.org/docs/python/feather.html)**, **[ORC](https://orc.apache.org/)**, **[Stata](https://www.stata.com/)**, **[SAS](https://www.sas.com)**, **[SPSS](https://www.ibm.com/analytics/spss-statistics-software)**, **[ODS](https://en.wikipedia.org/wiki/OpenDocument)**.
-    - **Hierarchical files**: **[JSON](https://www.json.org)**, **[XML](https://www.w3.org/TR/xml/)**.
-    - **In-memory data structures**: **[Python Dictionaries](https://docs.python.org/3/tutorial/datastructures.html#dictionaries)**, **[DataFrames](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html)**.
-- Integration with **[RDFLib](https://rdflib.readthedocs.io)** and **[Oxigraph](https://pyoxigraph.readthedocs.io/en/latest/)**.
-- **Remote** data and mapping files.
+- User-friendly mappings with **[YARRRML](https://rml.io/yarrrml/spec/)**.
+- Transformation functions with **[RML-FNML](https://w3id.org/rml/fnml/spec)**, including **Python UDFs**.
+- [RDF 1.2](https://www.w3.org/TR/rdf12-concepts/) generation with **[RML 1.2](https://ceur-ws.org/Vol-4322/paper_15.pdf)**.
+- **[RML views](https://2023.eswc-conferences.org/wp-content/uploads/2023/05/paper_Arenas-Guerrero_2023_Boosting.pdf)** over tabular data sources and [JSON](https://www.json.org) files.
+- Integration with **[RDFLib](https://rdflib.readthedocs.io)**, **[Oxigraph](https://pyoxigraph.readthedocs.io/en)**.
+- **Stateful functions** with a shared context loaded once, such as **[reconciliation](https://github.com/morph-kgc/morph-kgc/blob/main/examples/README.md#reconciliation-and-stateful-functions)** against a SKOS vocabulary or a SPARQL endpoint.
 - **Optimized** to materialize large knowledge graphs.
-- Runs on **Linux**, **Windows** and **macOS** systems.
+- **Remote** data and mapping files.
+- Input data formats:
+    - **Relational databases**: [MySQL](https://www.mysql.com/), [PostgreSQL](https://www.postgresql.org/), [Oracle](https://www.oracle.com/database/), [Microsoft SQL Server](https://www.microsoft.com/sql-server), [MariaDB](https://mariadb.org/), [SQLite](https://www.sqlite.org).
+    - **Tabular files**: [CSV](https://en.wikipedia.org/wiki/Comma-separated_values), [TSV](https://en.wikipedia.org/wiki/Tab-separated_values), [Excel](https://www.microsoft.com/en-us/microsoft-365/excel), [Parquet](https://parquet.apache.org/documentation), [Feather](https://arrow.apache.org/docs/python/feather.html), [ORC](https://orc.apache.org/), [Stata](https://www.stata.com/), [SAS](https://www.sas.com), [SPSS](https://www.ibm.com/analytics/spss-statistics-software), [ODS](https://en.wikipedia.org/wiki/OpenDocument).
+    - **Hierarchical files**: [JSON](https://www.json.org), [XML](https://www.w3.org/TR/xml/).
+    - **In-memory data structures**: [Python Dictionaries](https://docs.python.org/3/tutorial/datastructures.html#dictionaries), [DataFrames](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html).
+    - **Cloud data lake solutions**: [Databricks](https://www.databricks.com/), [Snowflake](https://www.snowflake.com/).
+    - **Property graph databases**: [Neo4j](https://neo4j.com/).
+    - **HTTP APIs**: JSON over HTTP, with the requests described in the mapping with the [HTTP Vocabulary in RDF](https://www.w3.org/TR/HTTP-in-RDF10/).
 
 ## Documentation :bookmark_tabs:
 
-**[Read the documentation](https://morph-kgc.readthedocs.io/en/latest/documentation/)**.
+**[Read the documentation](https://morph-kgc.readthedocs.io)**.
 
 ## Tutorial :woman_teacher:
 
@@ -40,21 +42,21 @@ Learn quickly with the tutorial in **[Google Colaboratory](https://colab.researc
 
 ## Getting Started :rocket:
 
-**[PyPi](https://pypi.org/project/morph-kgc/)** is the fastest way to install Morph-KGC:
+**[PyPI](https://pypi.org/project/morph-kgc/)** is the fastest way to install Morph-KGC:
 ```bash
 pip install morph-kgc
 ```
 
-We recommend to use **[virtual environments](https://docs.python.org/3/library/venv.html#)** to install Morph-KGC.
+We recommend to use [virtual environments](https://docs.python.org/3/library/venv.html#) to install Morph-KGC.
 
 To run the engine via **command line** you just need to execute the following:
 ```bash
-python3 -m morph_kgc config.ini
+morph-kgc config.ini
 ```
 
-Check the **[documentation](https://morph-kgc.readthedocs.io/en/latest/documentation/#configuration)** to see how to generate the configuration **INI file**. **[Here](https://github.com/morph-kgc/morph-kgc/blob/main/examples/configuration-file/default_config.ini)** you can also see an example INI file.
+Check the **[documentation](https://morph-kgc.readthedocs.io/en/stable/documentation/#configuration)** to see how to generate the configuration **INI file**. **[Here](https://github.com/morph-kgc/morph-kgc/blob/main/examples/configuration-file/default_config.ini)** you can also see an example INI file.
 
-It is also possible to run Morph-KGC as a **library** with **[RDFLib](https://rdflib.readthedocs.io)** and **[Oxigraph](https://pyoxigraph.readthedocs.io/en/latest/)**:
+It is also possible to run Morph-KGC as a **library** with **[RDFLib](https://rdflib.readthedocs.io)** and **[Oxigraph](https://pyoxigraph.readthedocs.io/en)**:
 ```python
 import morph_kgc
 
@@ -89,24 +91,25 @@ Morph-KGC is available under the **[Apache License 2.0](https://github.com/morph
 
 ## Citing :speech_balloon:
 
-If you used Morph-KGC in your work, please cite the **[SWJ paper](https://content.iospress.com/download/semantic-web/sw223135?id=semantic-web%2Fsw223135)**:
+If you used Morph-KGC in your work, please cite the **[SWJ paper](https://www.doi.org/10.3233/SW-223135)**:
 
 ```bib
-@article{arenas2022morph,
-  title   = {{Morph-KGC: Scalable knowledge graph materialization with mapping partitions}},
-  author  = {Arenas-Guerrero, Julián and Chaves-Fraga, David and Toledo, Jhon and Pérez, María S. and Corcho, Oscar},
-  journal = {Semantic Web},
-  year    = {2022},
-  doi     = {10.3233/SW-223135}
+@article{arenas2024morph,
+  title     = {{Morph-KGC: Scalable knowledge graph materialization with mapping partitions}},
+  author    = {Arenas-Guerrero, Julián and Chaves-Fraga, David and Toledo, Jhon and Pérez, María S. and Corcho, Oscar},
+  journal   = {Semantic Web},
+  year      = {2024},
+  volume    = {15},
+  number    = {1},
+  pages     = {1-20},
+  issn      = {2210-4968},
+  publisher = {IOS Press},
+  doi       = {10.3233/SW-223135}
 }
 ```
-
-## Contributors :woman_technologist:
-
-See the full list of contributors **[here](https://github.com/morph-kgc/morph-kgc/graphs/contributors)**.
 
 ## Sponsor :shield:
 
 <p align="center">
-<img src="https://github.com/morph-kgc/morph-kgc/blob/main/docs/assets/BASF.png" height="100" alt="BASF">
+<img src="https://github.com/morph-kgc/morph-kgc-docs/blob/main/docs/assets/BASF.png" height="100" alt="BASF">
 </p>
